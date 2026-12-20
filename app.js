@@ -1,7 +1,9 @@
-const WORKER_URL = "https://tiny-wildflower-43c1.boguslaw-gutomski.workers.dev";
+const WORKER_URL = "https://workers.dev";
+
+let userLat = null, userLon = null;
 let smoothHeading = null, anchorHeading = null;
 let headingBuffer = [];
-let manualOffset = 0; // Ręczna korekta w stopniach
+let manualOffset = 0;
 let startTime = 0;
 
 const BUFFER_SIZE = 45;
@@ -19,12 +21,14 @@ const overlay = document.getElementById('ar-overlay');
 const crosshair = document.getElementById('crosshair');
 const azimuthBadge = document.getElementById('azimuth-badge');
 
-// Dodanie paska kalibracji na dole ekranu
 const calibBar = document.createElement('div');
-calibBar.style.cssText = 'position:fixed;bottom:15px;left:10px;right:10px;z-index:4;background:rgba(0,0,0,0.8);padding:8px 12px;border-radius:8px;display:none;text-align:center;font-size:12px;';
+calibBar.style.cssText = 'position:fixed;bottom:15px;left:10px;right:10px;z-index:4;background:rgba(0,0,0,0.85);padding:8px 12px;border-radius:8px;display:none;text-align:center;font-size:12px;';
 calibBar.innerHTML = `
-    <div style="margin-bottom:4px;">Korekta kompasu: <strong id="offset-val">0°</strong> 
-    <button id="reset-buf-btn" style="margin-left:10px;padding:3px 8px;background:#007bff;color:#fff;border:none;border-radius:4px;">Odśwież kompas</button></div>
+    <div style="margin-bottom:6px;">
+        Korekta: <strong id="offset-val">0°</strong>
+        <button id="reset-buf-btn" style="margin-left:6px;padding:4px 8px;background:#007bff;color:#fff;border:none;border-radius:4px;">Kompas</button>
+        <button id="update-bts-btn" style="margin-left:6px;padding:4px 8px;background:#009900;color:#fff;border:none;border-radius:4px;font-weight:bold;">Plus 5 km (GPS)</button>
+    </div>
     <input type="range" id="offset-slider" min="-180" max="180" value="0" style="width:90%;">
 `;
 document.body.appendChild(calibBar);
@@ -32,6 +36,7 @@ document.body.appendChild(calibBar);
 const offsetSlider = document.getElementById('offset-slider');
 const offsetVal = document.getElementById('offset-val');
 const resetBufBtn = document.getElementById('reset-buf-btn');
+const updateBtsBtn = document.getElementById('update-bts-btn');
 
 offsetSlider.addEventListener('input', (e) => {
     manualOffset = parseInt(e.target.value, 10);
@@ -45,16 +50,39 @@ resetBufBtn.addEventListener('click', () => {
     startTime = performance.now();
 });
 
+updateBtsBtn.addEventListener('click', async () => {
+    if (userLat === null || userLon === null) {
+        statusEl.textContent = "Poczekaj na złapanie sygnału GPS!";
+        return;
+    }
+    updateBtsBtn.textContent = "Pobieranie...";
+    try {
+        const res = await fetch(`${WORKER_URL}?lat=${userLat}&lon=${userLon}&r=5`);
+        const newStations = await res.json();
+        if (Array.isArray(newStations) && newStations.length > 0) {
+            window.btsDatabase = newStations;
+            initMarkers();
+            statusEl.textContent = `Pobrano ${newStations.length} stacji Plus!`;
+        } else {
+            statusEl.textContent = "Brak stacji Plus w promieniu 5 km.";
+        }
+    } catch (e) {
+        statusEl.textContent = "Błąd połączenia z Workerem.";
+    }
+    updateBtsBtn.textContent = "Plus 5 km (GPS)";
+});
+
 function initMarkers() {
-    if (typeof btsDatabase === 'undefined') return;
+    const db = window.btsDatabase || (typeof btsDatabase !== 'undefined' ? btsDatabase : []);
     overlay.innerHTML = '';
-    markerElements = btsDatabase.map(bts => {
+    const plusOnly = db.filter(bts => bts.op.toLowerCase().includes('plus'));
+    markerElements = plusOnly.map(bts => {
         const m = document.createElement('div');
-        m.className = `bts-marker op-${bts.op.replace('-', '')}`;
+        m.className = 'bts-marker op-Plus';
         m.style.display = 'block';
         m.style.opacity = '0';
         m.style.transition = 'opacity 0.25s ease';
-        m.innerHTML = `<div class="bts-op">${bts.op}</div>
+        m.innerHTML = `<div class="bts-op">Plus</div>
                        <div class="bts-dist"></div>
                        <div class="bts-info">${bts.name}</div>
                        <div class="bts-info">${bts.bands}</div>`;
@@ -84,7 +112,7 @@ startBtn.addEventListener('click', async () => {
             userLon = pos.coords.longitude;
             const acc = Math.round(pos.coords.accuracy);
             gpsEl.textContent = `${userLat.toFixed(4)}, ${userLon.toFixed(4)} (±${acc}m)`;
-            statusEl.textContent = "Aktywny (zasięg 5 km)";
+            statusEl.textContent = "Aktywny (tylko Plus 5 km)";
         }, err => {
             statusEl.textContent = "Błąd GPS: " + err.message;
         }, { enableHighAccuracy: true, maximumAge: 0 });
@@ -130,7 +158,6 @@ function startSensors() {
             const sensor = new AbsoluteOrientationSensor({ frequency: 30, referenceFrame: 'device' });
             sensor.addEventListener('reading', () => {
                 const [x, y, z, w] = sensor.quaternion;
-                // Poprawny wektor osi -Z (tylny obiektyw kamery) w układzie ENU (East-North-Up)
                 const east = -2 * (x * z + w * y);
                 const north = -2 * (y * z - w * x);
                 const deg = (Math.atan2(east, north) * (180 / Math.PI) + 360) % 360;
@@ -219,24 +246,22 @@ function renderLoop() {
                         visibleBearings.push(bearing);
 
                         const xPx = (0.5 + (diff / FOV)) * screenW;
-                        const baseYPx = (0.32 - (dist / MAX_DIST_KM) * 0.12) * screenH;
-                        const yPx = baseYPx + (stackIndex * 68);
-
-                        item.distEl.textContent = `${dist.toFixed(2)} km (${Math.round(bearing)}°)`;
-                        item.el.style.opacity = '1';
-                        item.el.style.transform = `translate3d(${xPx.toFixed(1)}px, ${yPx.toFixed(1)}px, 0) translate(-50%, -50%)`;
-                    } else {
-                        item.visible = false;
-                        item.el.style.opacity = '0';
-                    }
-                } else {
-                    item.visible = false;
-                    item.el.style.opacity = '0';
-                }
-            });
-            countEl.textContent = count;
-        }
-    }
-
-    requestAnimationFrame(renderLoop);
+const baseYPx = (0.32 - (dist / MAX_DIST_KM) * 0.12) * screenH;
+const yPx = baseYPx + (stackIndex * 68);
+item.distEl.textContent = ${dist.toFixed(2)} km (${Math.round(bearing)}°);
+item.el.style.opacity = '1';
+item.el.style.transform = translate3d(${xPx.toFixed(1)}px, ${yPx.toFixed(1)}px, 0) translate(-50%, -50%);
+} else {
+item.visible = false;
+item.el.style.opacity = '0';
+}
+} else {
+item.visible = false;
+item.el.style.opacity = '0';
+}
+});
+countEl.textContent = count;
+}
+}
+requestAnimationFrame(renderLoop);
 }
