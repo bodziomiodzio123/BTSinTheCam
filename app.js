@@ -2,10 +2,9 @@ let userLat = null, userLon = null;
 let smoothHeading = null, anchorHeading = null;
 let headingBuffer = [];
 
-// Parametry maksymalnej stabilizacji (odporność na drgania ręki i zakłócenia)
-const BUFFER_SIZE = 45;     // Uśrednia ok. 1.5 sekundy odczytów
-const SMOOTH_FACTOR = 0.025;// Bardzo powolne, płynne podążanie za ruchem
-const LOCK_THRESHOLD = 4.0; // Zamraża okienka, dopóki obrót nie przekroczy 3.5°
+const BUFFER_SIZE = 50;      // Uśrednia ok. 1.7 sekundy odczytów
+const SMOOTH_FACTOR = 0.03;  // Płynne podążanie za obrotem
+const LOCK_THRESHOLD = 4.0;  // Zamraża okienka przy drganiach ręki poniżej 4°
 const MAX_DIST_KM = 5.0, FOV = 65;
 let markerElements = [];
 
@@ -24,12 +23,15 @@ function initMarkers() {
     markerElements = btsDatabase.map(bts => {
         const m = document.createElement('div');
         m.className = `bts-marker op-${bts.op.replace('-', '')}`;
+        m.style.display = 'block';
+        m.style.opacity = '0';
+        m.style.transition = 'opacity 0.25s ease';
         m.innerHTML = `<div class="bts-op">${bts.op}</div>
                        <div class="bts-dist"></div>
                        <div class="bts-info">${bts.name}</div>
                        <div class="bts-info">${bts.bands}</div>`;
         overlay.appendChild(m);
-        return { data: bts, el: m, distEl: m.querySelector('.bts-dist') };
+        return { data: bts, el: m, distEl: m.querySelector('.bts-dist'), visible: false };
     });
 }
 
@@ -68,8 +70,12 @@ function angleDiff(a, b) {
     return d;
 }
 
-// Dodaje odczyt do bufora i liczy średnią wektorową (wycina piki i drgania)
 function pushHeadingSample(deg) {
+    if (isNaN(deg)) return;
+    // Odrzuca pojedyncze błędne piki czujnika (> 45° w ułamku sekundy)
+    if (smoothHeading !== null && Math.abs(angleDiff(deg, smoothHeading)) > 45 && headingBuffer.length > 10) {
+        return;
+    }
     const rad = deg * (Math.PI / 180);
     headingBuffer.push({ x: Math.cos(rad), y: Math.sin(rad) });
     if (headingBuffer.length > BUFFER_SIZE) {
@@ -92,12 +98,13 @@ function startSensors() {
         try {
             const sensor = new AbsoluteOrientationSensor({ frequency: 30, referenceFrame: 'device' });
             sensor.addEventListener('reading', () => {
-                const q = sensor.quaternion;
-                const vx = 2 * (q[0] * q[2] + q[3] * q[1]);
-                const vy = 2 * (q[1] * q[2] - q[3] * q[0]);
-                const deg = (Math.atan2(-vx, -vy) * (180 / Math.PI) + 360) % 360;
+                const [x, y, z, w] = sensor.quaternion;
+                // Rzutowanie kierunku tylnej kamery (0, 0, -1) na płaszczyznę poziomą (odporne na zadzieranie telefonu w górę)
+                const dirX = -2 * (x * z + w * y);
+                const dirY = -2 * (y * z - w * x);
+                const deg = (Math.atan2(dirX, dirY) * (180 / Math.PI) + 360) % 360;
                 pushHeadingSample(deg);
-                sensorInfoEl.textContent = "Tryb statywu (bufor 1.5s)";
+                sensorInfoEl.textContent = "Stabilizator anty-migotaniowy (OK)";
             });
             sensor.addEventListener('error', () => fallbackCompass());
             sensor.start();
@@ -109,7 +116,7 @@ function startSensors() {
 }
 
 function fallbackCompass() {
-    sensorInfoEl.textContent = "Tryb zapasowy (bufor 1.5s)";
+    sensorInfoEl.textContent = "Tryb zapasowy (stabilizowany)";
     window.addEventListener('deviceorientationabsolute', (e) => {
         if (e.alpha !== null) pushHeadingSample((360 - e.alpha) % 360);
     }, true);
@@ -145,10 +152,8 @@ function renderLoop() {
             smoothHeading = target;
             anchorHeading = target;
         } else {
-            // Powolne podążanie za uśrednionym kierunkiem
             smoothHeading = (smoothHeading + angleDiff(target, smoothHeading) * SMOOTH_FACTOR + 360) % 360;
 
-            // Kotwica: odblokowuje ruch dopiero po przekroczeniu progu 3.5 stopnia
             const diffFromAnchor = angleDiff(smoothHeading, anchorHeading);
             if (Math.abs(diffFromAnchor) > LOCK_THRESHOLD) {
                 const excess = diffFromAnchor - Math.sign(diffFromAnchor) * LOCK_THRESHOLD;
@@ -172,7 +177,13 @@ function renderLoop() {
                     const bearing = getBearing(userLat, userLon, item.data.lat, item.data.lon);
                     const diff = angleDiff(bearing, anchorHeading);
 
-                    if (Math.abs(diff) <= (FOV / 2) + 8) {
+                    // Histereza widoczności: pojawia się przy 35°, znika dopiero przy 42° (zero migotania na krawędzi!)
+                    const enterLimit = (FOV / 2) + 3;
+                    const exitLimit = (FOV / 2) + 10;
+                    const shouldShow = item.visible ? (Math.abs(diff) <= exitLimit) : (Math.abs(diff) <= enterLimit);
+
+                    if (shouldShow) {
+                        item.visible = true;
                         let stackIndex = visibleBearings.filter(b => Math.abs(b - bearing) < 4).length;
                         visibleBearings.push(bearing);
 
@@ -181,13 +192,15 @@ function renderLoop() {
                         const yPx = baseYPx + (stackIndex * 68);
 
                         item.distEl.textContent = `${dist.toFixed(2)} km (${Math.round(bearing)}°)`;
-                        item.el.style.display = 'block';
+                        item.el.style.opacity = '1';
                         item.el.style.transform = `translate3d(${xPx.toFixed(1)}px, ${yPx.toFixed(1)}px, 0) translate(-50%, -50%)`;
                     } else {
-                        item.el.style.display = 'none';
+                        item.visible = false;
+                        item.el.style.opacity = '0';
                     }
                 } else {
-                    item.el.style.display = 'none';
+                    item.visible = false;
+                    item.el.style.opacity = '0';
                 }
             });
             countEl.textContent = count;
