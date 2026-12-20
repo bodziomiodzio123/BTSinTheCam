@@ -1,10 +1,12 @@
 let userLat = null, userLon = null;
 let smoothHeading = null, anchorHeading = null;
 let headingBuffer = [];
+let manualOffset = 0; // Ręczna korekta w stopniach
+let startTime = 0;
 
-const BUFFER_SIZE = 50;      // Uśrednia ok. 1.7 sekundy odczytów
-const SMOOTH_FACTOR = 0.03;  // Płynne podążanie za obrotem
-const LOCK_THRESHOLD = 4.0;  // Zamraża okienka przy drganiach ręki poniżej 4°
+const BUFFER_SIZE = 45;
+const SMOOTH_FACTOR = 0.04;
+const LOCK_THRESHOLD = 4.0;
 const MAX_DIST_KM = 5.0, FOV = 65;
 let markerElements = [];
 
@@ -16,6 +18,32 @@ const sensorInfoEl = document.getElementById('sensor-info');
 const overlay = document.getElementById('ar-overlay');
 const crosshair = document.getElementById('crosshair');
 const azimuthBadge = document.getElementById('azimuth-badge');
+
+// Dodanie paska kalibracji na dole ekranu
+const calibBar = document.createElement('div');
+calibBar.style.cssText = 'position:fixed;bottom:15px;left:10px;right:10px;z-index:4;background:rgba(0,0,0,0.8);padding:8px 12px;border-radius:8px;display:none;text-align:center;font-size:12px;';
+calibBar.innerHTML = `
+    <div style="margin-bottom:4px;">Korekta kompasu: <strong id="offset-val">0°</strong> 
+    <button id="reset-buf-btn" style="margin-left:10px;padding:3px 8px;background:#007bff;color:#fff;border:none;border-radius:4px;">Odśwież kompas</button></div>
+    <input type="range" id="offset-slider" min="-180" max="180" value="0" style="width:90%;">
+`;
+document.body.appendChild(calibBar);
+
+const offsetSlider = document.getElementById('offset-slider');
+const offsetVal = document.getElementById('offset-val');
+const resetBufBtn = document.getElementById('reset-buf-btn');
+
+offsetSlider.addEventListener('input', (e) => {
+    manualOffset = parseInt(e.target.value, 10);
+    offsetVal.textContent = `${manualOffset > 0 ? '+' : ''}${manualOffset}°`;
+});
+
+resetBufBtn.addEventListener('click', () => {
+    headingBuffer = [];
+    smoothHeading = null;
+    anchorHeading = null;
+    startTime = performance.now();
+});
 
 function initMarkers() {
     if (typeof btsDatabase === 'undefined') return;
@@ -38,6 +66,8 @@ function initMarkers() {
 startBtn.addEventListener('click', async () => {
     startBtn.style.display = 'none';
     crosshair.style.display = 'block';
+    calibBar.style.display = 'block';
+    startTime = performance.now();
     initMarkers();
 
     try {
@@ -52,11 +82,12 @@ startBtn.addEventListener('click', async () => {
         navigator.geolocation.watchPosition(pos => {
             userLat = pos.coords.latitude;
             userLon = pos.coords.longitude;
-            gpsEl.textContent = `${userLat.toFixed(4)}, ${userLon.toFixed(4)}`;
+            const acc = Math.round(pos.coords.accuracy);
+            gpsEl.textContent = `${userLat.toFixed(4)}, ${userLon.toFixed(4)} (±${acc}m)`;
             statusEl.textContent = "Aktywny (zasięg 5 km)";
         }, err => {
             statusEl.textContent = "Błąd GPS: " + err.message;
-        }, { enableHighAccuracy: true });
+        }, { enableHighAccuracy: true, maximumAge: 0 });
     }
 
     startSensors();
@@ -72,8 +103,8 @@ function angleDiff(a, b) {
 
 function pushHeadingSample(deg) {
     if (isNaN(deg)) return;
-    // Odrzuca pojedyncze błędne piki czujnika (> 45° w ułamku sekundy)
-    if (smoothHeading !== null && Math.abs(angleDiff(deg, smoothHeading)) > 45 && headingBuffer.length > 10) {
+    const isWarmup = (performance.now() - startTime) < 3000;
+    if (!isWarmup && smoothHeading !== null && Math.abs(angleDiff(deg, smoothHeading)) > 55 && headingBuffer.length > 15) {
         return;
     }
     const rad = deg * (Math.PI / 180);
@@ -99,12 +130,12 @@ function startSensors() {
             const sensor = new AbsoluteOrientationSensor({ frequency: 30, referenceFrame: 'device' });
             sensor.addEventListener('reading', () => {
                 const [x, y, z, w] = sensor.quaternion;
-                // Rzutowanie kierunku tylnej kamery (0, 0, -1) na płaszczyznę poziomą (odporne na zadzieranie telefonu w górę)
-                const dirX = -2 * (x * z + w * y);
-                const dirY = -2 * (y * z - w * x);
-                const deg = (Math.atan2(dirX, dirY) * (180 / Math.PI) + 360) % 360;
+                // Poprawny wektor osi -Z (tylny obiektyw kamery) w układzie ENU (East-North-Up)
+                const east = -2 * (x * z + w * y);
+                const north = -2 * (y * z - w * x);
+                const deg = (Math.atan2(east, north) * (180 / Math.PI) + 360) % 360;
                 pushHeadingSample(deg);
-                sensorInfoEl.textContent = "Stabilizator anty-migotaniowy (OK)";
+                sensorInfoEl.textContent = "Kompas 3D (OK)";
             });
             sensor.addEventListener('error', () => fallbackCompass());
             sensor.start();
@@ -116,7 +147,7 @@ function startSensors() {
 }
 
 function fallbackCompass() {
-    sensorInfoEl.textContent = "Tryb zapasowy (stabilizowany)";
+    sensorInfoEl.textContent = "Tryb zapasowy";
     window.addEventListener('deviceorientationabsolute', (e) => {
         if (e.alpha !== null) pushHeadingSample((360 - e.alpha) % 360);
     }, true);
@@ -161,7 +192,8 @@ function renderLoop() {
             }
         }
 
-        const displayDeg = Math.round(anchorHeading) % 360;
+        const finalHeading = (anchorHeading + manualOffset + 360) % 360;
+        const displayDeg = Math.round(finalHeading) % 360;
         azimuthBadge.textContent = `${displayDeg}° ${getCardinalDirection(displayDeg)}`;
 
         if (userLat !== null && markerElements.length > 0) {
@@ -175,9 +207,8 @@ function renderLoop() {
                 if (dist <= MAX_DIST_KM) {
                     count++;
                     const bearing = getBearing(userLat, userLon, item.data.lat, item.data.lon);
-                    const diff = angleDiff(bearing, anchorHeading);
+                    const diff = angleDiff(bearing, finalHeading);
 
-                    // Histereza widoczności: pojawia się przy 35°, znika dopiero przy 42° (zero migotania na krawędzi!)
                     const enterLimit = (FOV / 2) + 3;
                     const exitLimit = (FOV / 2) + 10;
                     const shouldShow = item.visible ? (Math.abs(diff) <= exitLimit) : (Math.abs(diff) <= enterLimit);
