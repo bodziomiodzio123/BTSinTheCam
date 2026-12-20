@@ -7,7 +7,7 @@ let headingBuffer = [];
 let manualOffset = 0;
 let startTime = 0;
 
-const BUFFER_SIZE = 45;
+const BUFFER_SIZE = 20;
 const SMOOTH_FACTOR = 0.04;
 const LOCK_THRESHOLD = 4.0;
 const MAX_DIST_KM = 5.0, FOV = 65;
