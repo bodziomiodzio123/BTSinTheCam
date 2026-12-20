@@ -1,8 +1,11 @@
 let userLat = null, userLon = null;
-let targetHeading = null, smoothHeading = null, lastRenderedHeading = null;
-let lastGyroTime = null;
-const SMOOTH_FACTOR = 0.05;
-const DEADBAND_DEG = 1.5;
+let smoothHeading = null, anchorHeading = null;
+let headingBuffer = [];
+
+// Parametry maksymalnej stabilizacji (odporność na drgania ręki i zakłócenia)
+const BUFFER_SIZE = 45;     // Uśrednia ok. 1.5 sekundy odczytów
+const SMOOTH_FACTOR = 0.025;// Bardzo powolne, płynne podążanie za ruchem
+const LOCK_THRESHOLD = 3.5; // Zamraża okienka, dopóki obrót nie przekroczy 3.5°
 const MAX_DIST_KM = 5.0, FOV = 65;
 let markerElements = [];
 
@@ -65,43 +68,36 @@ function angleDiff(a, b) {
     return d;
 }
 
-function startSensors() {
-    let hasGyro = false;
-
-    if ('Gyroscope' in window) {
-        try {
-            const gyro = new Gyroscope({ frequency: 60 });
-            gyro.addEventListener('reading', () => {
-                const now = performance.now();
-                if (lastGyroTime !== null && smoothHeading !== null) {
-                    const dt = (now - lastGyroTime) / 1000;
-                    const yawRateDeg = gyro.y * (180 / Math.PI);
-                    smoothHeading = (smoothHeading - yawRateDeg * dt + 360) % 360;
-                }
-                lastGyroTime = now;
-                hasGyro = true;
-            });
-            gyro.start();
-        } catch (e) {}
+// Dodaje odczyt do bufora i liczy średnią wektorową (wycina piki i drgania)
+function pushHeadingSample(deg) {
+    const rad = deg * (Math.PI / 180);
+    headingBuffer.push({ x: Math.cos(rad), y: Math.sin(rad) });
+    if (headingBuffer.length > BUFFER_SIZE) {
+        headingBuffer.shift();
     }
+}
 
+function getFilteredTargetHeading() {
+    if (headingBuffer.length === 0) return null;
+    let sumX = 0, sumY = 0;
+    for (let i = 0; i < headingBuffer.length; i++) {
+        sumX += headingBuffer[i].x;
+        sumY += headingBuffer[i].y;
+    }
+    return (Math.atan2(sumY, sumX) * (180 / Math.PI) + 360) % 360;
+}
+
+function startSensors() {
     if ('AbsoluteOrientationSensor' in window) {
         try {
-            const sensor = new AbsoluteOrientationSensor({ frequency: 15, referenceFrame: 'device' });
+            const sensor = new AbsoluteOrientationSensor({ frequency: 30, referenceFrame: 'device' });
             sensor.addEventListener('reading', () => {
                 const q = sensor.quaternion;
                 const vx = 2 * (q[0] * q[2] + q[3] * q[1]);
                 const vy = 2 * (q[1] * q[2] - q[3] * q[0]);
-                const magHeading = (Math.atan2(-vx, -vy) * (180 / Math.PI) + 360) % 360;
-
-                if (smoothHeading === null) {
-                    smoothHeading = magHeading;
-                } else {
-                    const diff = angleDiff(magHeading, smoothHeading);
-                    const weight = hasGyro ? 0.015 : SMOOTH_FACTOR;
-                    smoothHeading = (smoothHeading + diff * weight + 360) % 360;
-                }
-                sensorInfoEl.textContent = hasGyro ? "Fuzja: Żyroskop + Kompas" : "Kompas wygładzony";
+                const deg = (Math.atan2(-vx, -vy) * (180 / Math.PI) + 360) % 360;
+                pushHeadingSample(deg);
+                sensorInfoEl.textContent = "Tryb statywu (bufor 1.5s)";
             });
             sensor.addEventListener('error', () => fallbackCompass());
             sensor.start();
@@ -113,13 +109,13 @@ function startSensors() {
 }
 
 function fallbackCompass() {
-    sensorInfoEl.textContent = "Tryb zapasowy (mocne tłumienie)";
+    sensorInfoEl.textContent = "Tryb zapasowy (bufor 1.5s)";
     window.addEventListener('deviceorientationabsolute', (e) => {
-        if (e.alpha !== null) targetHeading = (360 - e.alpha) % 360;
+        if (e.alpha !== null) pushHeadingSample((360 - e.alpha) % 360);
     }, true);
     window.addEventListener('deviceorientation', (e) => {
-        if (e.webkitCompassHeading) targetHeading = e.webkitCompassHeading;
-        else if (e.alpha !== null && e.absolute) targetHeading = (360 - e.alpha) % 360;
+        if (e.webkitCompassHeading) pushHeadingSample(e.webkitCompassHeading);
+        else if (e.alpha !== null && e.absolute) pushHeadingSample((360 - e.alpha) % 360);
     }, true);
 }
 
@@ -142,17 +138,25 @@ function getBearing(lat1, lon1, lat2, lon2) {
 }
 
 function renderLoop() {
-    if (targetHeading !== null) {
-        if (smoothHeading === null) smoothHeading = targetHeading;
-        else smoothHeading = (smoothHeading + angleDiff(targetHeading, smoothHeading) * SMOOTH_FACTOR + 360) % 360;
-    }
+    const target = getFilteredTargetHeading();
 
-    if (smoothHeading !== null) {
-        if (lastRenderedHeading === null || Math.abs(angleDiff(smoothHeading, lastRenderedHeading)) >= DEADBAND_DEG) {
-            lastRenderedHeading = smoothHeading;
+    if (target !== null) {
+        if (smoothHeading === null) {
+            smoothHeading = target;
+            anchorHeading = target;
+        } else {
+            // Powolne podążanie za uśrednionym kierunkiem
+            smoothHeading = (smoothHeading + angleDiff(target, smoothHeading) * SMOOTH_FACTOR + 360) % 360;
+
+            // Kotwica: odblokowuje ruch dopiero po przekroczeniu progu 3.5 stopnia
+            const diffFromAnchor = angleDiff(smoothHeading, anchorHeading);
+            if (Math.abs(diffFromAnchor) > LOCK_THRESHOLD) {
+                const excess = diffFromAnchor - Math.sign(diffFromAnchor) * LOCK_THRESHOLD;
+                anchorHeading = (anchorHeading + excess + 360) % 360;
+            }
         }
 
-        const displayDeg = Math.round(lastRenderedHeading) % 360;
+        const displayDeg = Math.round(anchorHeading) % 360;
         azimuthBadge.textContent = `${displayDeg}° ${getCardinalDirection(displayDeg)}`;
 
         if (userLat !== null && markerElements.length > 0) {
@@ -166,7 +170,7 @@ function renderLoop() {
                 if (dist <= MAX_DIST_KM) {
                     count++;
                     const bearing = getBearing(userLat, userLon, item.data.lat, item.data.lon);
-                    const diff = angleDiff(bearing, lastRenderedHeading);
+                    const diff = angleDiff(bearing, anchorHeading);
 
                     if (Math.abs(diff) <= (FOV / 2) + 8) {
                         let stackIndex = visibleBearings.filter(b => Math.abs(b - bearing) < 4).length;
