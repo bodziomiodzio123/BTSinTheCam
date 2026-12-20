@@ -132,16 +132,13 @@ function angleDiff(a, b) {
 
 function pushHeadingSample(deg) {
     if (isNaN(deg)) return;
-    const isWarmup = (performance.now() - startTime) < 3000;
-    if (!isWarmup && smoothHeading !== null && Math.abs(angleDiff(deg, smoothHeading)) > 55 && headingBuffer.length > 15) {
-        return;
-    }
     const rad = deg * (Math.PI / 180);
     headingBuffer.push({ x: Math.cos(rad), y: Math.sin(rad) });
     if (headingBuffer.length > BUFFER_SIZE) {
         headingBuffer.shift();
     }
 }
+
 
 function getFilteredTargetHeading() {
     if (headingBuffer.length === 0) return null;
