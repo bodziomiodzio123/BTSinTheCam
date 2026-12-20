@@ -5,7 +5,7 @@ let headingBuffer = [];
 // Parametry maksymalnej stabilizacji (odporność na drgania ręki i zakłócenia)
 const BUFFER_SIZE = 45;     // Uśrednia ok. 1.5 sekundy odczytów
 const SMOOTH_FACTOR = 0.025;// Bardzo powolne, płynne podążanie za ruchem
-const LOCK_THRESHOLD = 3.5; // Zamraża okienka, dopóki obrót nie przekroczy 3.5°
+const LOCK_THRESHOLD = 4.0; // Zamraża okienka, dopóki obrót nie przekroczy 3.5°
 const MAX_DIST_KM = 5.0, FOV = 65;
 let markerElements = [];
 
