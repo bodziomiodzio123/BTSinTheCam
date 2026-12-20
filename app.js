@@ -1,4 +1,4 @@
-let userLat = null, userLon = null;
+const WORKER_URL = "https://tiny-wildflower-43c1.boguslaw-gutomski.workers.dev";
 let smoothHeading = null, anchorHeading = null;
 let headingBuffer = [];
 let manualOffset = 0; // Ręczna korekta w stopniach
