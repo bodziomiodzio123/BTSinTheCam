@@ -1,4 +1,5 @@
-const WORKER_URL = "https://workers.dev";
+const WORKER_URL = "https://tiny-wildflower-43c1" + ".boguslaw-gutomski.workers.dev";
+
 
 let userLat = null, userLon = null;
 let smoothHeading = null, anchorHeading = null;
@@ -244,24 +245,25 @@ function renderLoop() {
                         item.visible = true;
                         let stackIndex = visibleBearings.filter(b => Math.abs(b - bearing) < 4).length;
                         visibleBearings.push(bearing);
-
                         const xPx = (0.5 + (diff / FOV)) * screenW;
-const baseYPx = (0.32 - (dist / MAX_DIST_KM) * 0.12) * screenH;
-const yPx = baseYPx + (stackIndex * 68);
-item.distEl.textContent = ${dist.toFixed(2)} km (${Math.round(bearing)}°);
-item.el.style.opacity = '1';
-item.el.style.transform = translate3d(${xPx.toFixed(1)}px, ${yPx.toFixed(1)}px, 0) translate(-50%, -50%);
-} else {
-item.visible = false;
-item.el.style.opacity = '0';
-}
-} else {
-item.visible = false;
-item.el.style.opacity = '0';
-}
-});
-countEl.textContent = count;
-}
-}
-requestAnimationFrame(renderLoop);
+                        const baseYPx = (0.32 - (dist / MAX_DIST_KM) * 0.12) * screenH;
+                        const yPx = baseYPx + (stackIndex * 68);
+
+                        item.distEl.textContent = `${dist.toFixed(2)} km (${Math.round(bearing)}°)`;
+                        item.el.style.opacity = '1';
+                        item.el.style.transform = `translate3d(${xPx.toFixed(1)}px, ${yPx.toFixed(1)}px, 0) translate(-50%, -50%)`;
+                    } else {
+                        item.visible = false;
+                        item.el.style.opacity = '0';
+                    }
+                } else {
+                    item.visible = false;
+                    item.el.style.opacity = '0';
+                }
+            });
+            countEl.textContent = count;
+        }
+    }
+
+    requestAnimationFrame(renderLoop);
 }
