@@ -83,7 +83,8 @@ function initMarkers() {
         m.style.display = 'block';
         m.style.opacity = '0';
         m.style.transition = 'opacity 0.25s ease';
-        m.innerHTML = `<div class="bts-op">Plus</div>
+        const codeLabel = bts.btId ? ` ${bts.btId}` : '';
+        m.innerHTML = `<div class="bts-op">Plus${codeLabel}</div>
                        <div class="bts-dist"></div>
                        <div class="bts-info">${bts.name}</div>
                        <div class="bts-info">${bts.bands}</div>`;
@@ -91,7 +92,6 @@ function initMarkers() {
         return { data: bts, el: m, distEl: m.querySelector('.bts-dist'), visible: false };
     });
 }
-
 startBtn.addEventListener('click', async () => {
     startBtn.style.display = 'none';
     crosshair.style.display = 'block';
