@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>BTSinTheCam - Powiat Olsztyński</title>
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000; font-family: sans-serif; color: white; }
+        #camera { position: fixed; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; }
+        #ar-overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; }
+        #hud { position: fixed; top: 10px; left: 10px; right: 10px; z-index: 3; background: rgba(0, 0, 0, 0.75); padding: 10px; border-radius: 8px; font-size: 13px; }
+        #crosshair { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 3; pointer-events: none; text-align: center; }
+        #crosshair-line { width: 2px; height: 60px; background: rgba(0, 255, 204, 0.85); margin: 0 auto; box-shadow: 0 0 6px #00ffcc; }
+        #crosshair-dot { width: 14px; height: 14px; border: 2px solid #00ffcc; border-radius: 50%; margin: -37px auto 23px auto; }
+        #azimuth-badge { background: rgba(0, 0, 0, 0.85); border: 1px solid #00ffcc; color: #00ffcc; padding: 4px 10px; border-radius: 12px; font-weight: bold; font-size: 16px; display: inline-block; margin-top: 6px; letter-spacing: 1px; }
+        #start-btn { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 4; padding: 15px 25px; font-size: 16px; font-weight: bold; background: #007bff; color: white; border: none; border-radius: 8px; cursor: pointer; box-shadow: 0 4px 15px rgba(0,123,255,0.5); }
+        .bts-marker { position: absolute; transform: translate(-50%, -50%); background: rgba(0, 0, 0, 0.85); border: 2px solid #00ffcc; border-radius: 8px; padding: 6px 10px; text-align: center; white-space: nowrap; transition: left 0.1s linear; }
+        .bts-op { font-weight: bold; font-size: 14px; }
+        .bts-dist { font-size: 12px; color: #00ffcc; }
+        .bts-info { font-size: 10px; color: #ccc; }
+        .op-Play { border-color: #8a2be2; } .op-Orange { border-color: #ff7900; }
+        .op-TMobile { border-color: #e20074; } .op-Plus { border-color: #009900; }
+    </style>
+</head>
+<body>
+
+<button id="start-btn">Uruchom BTSinTheCam</button>
+<video id="camera" autoplay playsinline></video>
+<div id="ar-overlay"></div>
+
+<div id="crosshair" style="display: none;">
+    <div id="crosshair-line"></div>
+    <div id="crosshair-dot"></div>
+    <div id="azimuth-badge">0° N</div>
+</div>
+
+<div id="hud">
+    <div><strong>Status:</strong> <span id="status">Gotowy</span></div>
+    <div><strong>GPS:</strong> <span id="gps">Brak</span> | <strong>Stacje do 5 km:</strong> <span id="count">0</span></div>
+</div>
+
+<script src="stacje.js"></script>
+
+<script>
+    let userLat = null, userLon = null, currentHeading = 0;
+    const MAX_DIST_KM = 5.0, FOV = 65;
+
+    const startBtn = document.getElementById('start-btn');
+    const statusEl = document.getElementById('status');
+    const gpsEl = document.getElementById('gps');
+    const countEl = document.getElementById('count');
+    const overlay = document.getElementById('ar-overlay');
+    const crosshair = document.getElementById('crosshair');
+    const azimuthBadge = document.getElementById('azimuth-badge');
+
+    startBtn.addEventListener('click', async () => {
+        startBtn.style.display = 'none';
+        crosshair.style.display = 'block';
+
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+            document.getElementById('camera').srcObject = stream;
+        } catch (err) {
+            statusEl.textContent = "Błąd kamery (wymagane HTTPS): " + err.message;
+            return;
+        }
+
+        if ("geolocation" in navigator) {
+            navigator.geolocation.watchPosition(pos => {
+                userLat = pos.coords.latitude;
+                userLon = pos.coords.longitude;
+                gpsEl.textContent = `${userLat.toFixed(4)}, ${userLon.toFixed(4)}`;
+                statusEl.textContent = "Aktywny (zasięg 5 km)";
+                updateAR();
+            }, err => {
+                statusEl.textContent = "Błąd GPS: " + err.message;
+            }, { enableHighAccuracy: true });
+        }
+
+        window.addEventListener('deviceorientationabsolute', handleOrientation, true);
+        window.addEventListener('deviceorientation', handleOrientation, true);
+    });
+
+    function getCardinalDirection(deg) {
+        const dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+        return dirs[Math.round(deg / 45) % 8];
+    }
+
+    function handleOrientation(e) {
+        let h = e.webkitCompassHeading || (e.alpha !== null ? 360 - e.alpha : null);
+        if (h !== null) {
+            currentHeading = Math.round(h) % 360;
+            if (currentHeading < 0) currentHeading += 360;
+            azimuthBadge.textContent = `${currentHeading}° ${getCardinalDirection(currentHeading)}`;
+            updateAR();
+        }
+    }
+
+    function getDistance(lat1, lon1, lat2, lon2) {
+        const R = 6371, p = Math.PI / 180;
+        const a = Math.sin((lat2-lat1)*p/2)**2 + Math.cos(lat1*p)*Math.cos(lat2*p)*Math.sin((lon2-lon1)*p/2)**2;
+        return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function getBearing(lat1, lon1, lat2, lon2) {
+        const p = Math.PI / 180, dLon = (lon2 - lon1) * p;
+        const y = Math.sin(dLon) * Math.cos(lat2 * p);
+        const x = Math.cos(lat1 * p) * Math.sin(lat2 * p) - Math.sin(lat1 * p) * Math.cos(lat2 * p) * Math.cos(dLon);
+        return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+    }
+
+    function updateAR() {
+        if (userLat === null || typeof btsDatabase === 'undefined') return;
+        overlay.innerHTML = '';
+        let count = 0;
+
+        btsDatabase.forEach(bts => {
+            const dist = getDistance(userLat, userLon, bts.lat, bts.lon);
+            if (dist <= MAX_DIST_KM) {
+                count++;
+                const bearing = getBearing(userLat, userLon, bts.lat, bts.lon);
+                let diff = bearing - currentHeading;
+                while (diff < -180) diff += 360;
+                while (diff > 180) diff -= 360;
+
+                if (Math.abs(diff) <= FOV / 2) {
+                    const x = 50 + (diff / (FOV / 2)) * 50;
+                    const y = 35 - (dist / MAX_DIST_KM) * 15;
+                    const m = document.createElement('div');
+                    m.className = `bts-marker op-${bts.op.replace('-', '')}`;
+                    m.style.left = `${x}%`;
+                    m.style.top = `${y}%`;
+                    m.innerHTML = `<div class="bts-op">${bts.op}</div>
+                                   <div class="bts-dist">${dist.toFixed(2)} km (${Math.round(bearing)}°)</div>
+                                   <div class="bts-info">${bts.name}</div>
+                                   <div class="bts-info">${bts.bands}</div>`;
+                    overlay.appendChild(m);
+                }
+            }
+        });
+        countEl.textContent = count;
+    }
+</script>
+</body>
+</html>
